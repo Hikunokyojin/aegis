@@ -1,0 +1,86 @@
+"""CVEfixes loader, tested against a tiny database built with CVEfixes' table layout."""
+import sqlite3
+
+import pytest
+
+from aegis.dataset.cvefixes_loader import load_cvefixes
+from aegis.dataset.leak_free_split import assert_no_leakage, group_aware_split
+
+VULN = "def run(host):\n    os.system('ping ' + host)\n"
+FIXED = "def run(host):\n    subprocess.run(['ping', host])\n"
+
+
+@pytest.fixture
+def db(tmp_path):
+    path = tmp_path / "CVEfixes.db"
+    conn = sqlite3.connect(path)
+    conn.executescript("""
+        CREATE TABLE fixes (cve_id TEXT, hash TEXT, repo_url TEXT);
+        CREATE TABLE file_change (file_change_id TEXT, hash TEXT, filename TEXT, programming_language TEXT);
+        CREATE TABLE method_change (method_change_id TEXT, file_change_id TEXT, name TEXT, signature TEXT,
+                                    before_change TEXT, code TEXT);
+        CREATE TABLE cwe_classification (cve_id TEXT, cwe_id TEXT);
+    """)
+    conn.executemany("INSERT INTO fixes VALUES (?,?,?)", [
+        ("CVE-2024-0001", "c1", "https://github.com/a/proj"),
+        ("CVE-2024-0002", "c2", "https://github.com/b/other"),
+        ("CVE-2024-0003", "c3", "https://github.com/c/cproj"),
+    ])
+    conn.executemany("INSERT INTO file_change VALUES (?,?,?,?)", [
+        ("f1", "c1", "net.py", "Python"),
+        ("f2", "c2", "util.py", "Python"),
+        ("f3", "c3", "buf.c", "C"),
+    ])
+    conn.executemany("INSERT INTO method_change VALUES (?,?,?,?,?,?)", [
+        ("m1", "f1", "run", "run(host)", "True", VULN),
+        ("m2", "f1", "run", "run(host)", "False", FIXED),
+        ("m3", "f2", "same", "same(x)", "True", "def same(x):\n    return x\n"),   # code unchanged
+        ("m4", "f2", "same", "same(x)", "False", "def same(x):\n    return x\n"),
+        ("m5", "f2", "new", "new(y)", "False", "def new(y):\n    return y\n"),     # added by the fix
+        ("m6", "f3", "copy", "copy(s)", "True", "void copy(char *s) {}"),
+    ])
+    conn.execute("INSERT INTO cwe_classification VALUES ('CVE-2024-0001', 'CWE-78')")
+    conn.commit()
+    conn.close()
+    return path
+
+
+def test_before_fix_is_vulnerable_and_after_is_safe(db):
+    run = [r for r in load_cvefixes(db, "python") if "run" in r.source_before]
+    vuln = [r for r in run if r.label == 1]
+    safe = [r for r in run if r.label == 0]
+    assert len(vuln) == 1 and vuln[0].source_before == VULN and vuln[0].source_after == FIXED
+    assert len(safe) == 1 and safe[0].source_before == FIXED and safe[0].source_after == ""
+
+
+def test_metadata_comes_from_the_fix(db):
+    r = next(r for r in load_cvefixes(db, "python") if r.label == 1)
+    assert (r.function_id, r.cve_id, r.cwe_id, r.commit_id, r.file_name) == \
+        ("https://github.com/a/proj", "CVE-2024-0001", "CWE-78", "c1", "net.py")
+
+
+def test_unchanged_methods_are_dropped(db):
+    assert not any("def same" in r.source_before for r in load_cvefixes(db, "python"))
+
+
+def test_method_added_by_the_fix_is_kept_as_safe(db):
+    new = [r for r in load_cvefixes(db, "python") if "def new" in r.source_before]
+    assert [r.label for r in new] == [0]
+
+
+def test_other_languages_are_excluded(db):
+    assert not any("void copy" in r.source_before for r in load_cvefixes(db, "python"))
+
+
+def test_unknown_language_is_rejected(db):
+    with pytest.raises(ValueError):
+        load_cvefixes(db, "cobol")
+
+
+def test_both_versions_of_a_function_stay_on_one_side_of_the_split(db):
+    records = load_cvefixes(db, "python")
+    train, val, test = group_aware_split(records, train_frac=0.5, val_frac=0.0)
+    assert_no_leakage(train, val, test)
+    run_sides = {name for name, part in (("train", train), ("val", val), ("test", test))
+                 for r in part if "def run" in r.source_before}
+    assert len(run_sides) == 1

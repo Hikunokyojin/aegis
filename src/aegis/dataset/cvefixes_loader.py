@@ -1,0 +1,64 @@
+"""Loads functions for one language from the CVEfixes SQLite database.
+
+CVEfixes records, for every vulnerability-fixing commit, each method the
+commit changed, once as it was before the fix and once after. The version
+before the fix is labelled vulnerable (1) and the version after it safe (0),
+the same convention BigVul uses. Records group by repository, so the
+leak-free splitter never puts the two versions of a function, or two
+functions from one project, on different sides of the split.
+"""
+import sqlite3
+from pathlib import Path
+
+from aegis.dataset.bigvul_loader import FunctionRecord
+
+# file_change.programming_language values for the languages Aegis targets.
+CVEFIXES_LANGUAGES = {"python": "Python", "javascript": "JavaScript", "go": "Go", "php": "PHP"}
+
+_QUERY = """
+SELECT m.file_change_id, m.signature, m.before_change, m.code,
+       f.filename, f.hash, fx.repo_url, fx.cve_id,
+       COALESCE((SELECT c.cwe_id FROM cwe_classification c
+                 WHERE c.cve_id = fx.cve_id ORDER BY c.cwe_id LIMIT 1), '') AS cwe_id
+FROM method_change m
+JOIN file_change f ON f.file_change_id = m.file_change_id
+JOIN (SELECT hash, MIN(repo_url) AS repo_url, MIN(cve_id) AS cve_id
+      FROM fixes GROUP BY hash) fx ON fx.hash = f.hash
+WHERE f.programming_language = ?
+ORDER BY m.file_change_id, m.signature, m.before_change DESC
+"""
+
+
+def load_cvefixes(db_path: Path, language: str) -> list[FunctionRecord]:
+    """Returns one record per changed method of `language` ("python",
+    "javascript", "go" or "php"). A vulnerable record carries the fixed code
+    in source_after, so the lines the fix touched can be located later.
+    Methods whose code did not change between the two versions (CVEfixes
+    lists some whose only change was elsewhere in the file) are dropped,
+    since they would appear once as vulnerable and once as safe."""
+    if language not in CVEFIXES_LANGUAGES:
+        raise ValueError(f"Unsupported language {language!r}; expected one of {sorted(CVEFIXES_LANGUAGES)}")
+    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+        rows = conn.execute(_QUERY, (CVEFIXES_LANGUAGES[language],)).fetchall()
+
+    # Pair each method's two versions: key = (file change, signature).
+    versions: dict[tuple, dict] = {}
+    for file_change_id, signature, before_change, code, filename, commit, repo, cve, cwe in rows:
+        entry = versions.setdefault((file_change_id, signature), {"meta": (filename, commit, repo, cve, cwe)})
+        entry["before" if str(before_change) == "True" else "after"] = code or ""
+
+    records = []
+    for entry in versions.values():
+        before, after = entry.get("before"), entry.get("after")
+        if before is not None and after is not None and before.strip() == after.strip():
+            continue
+        filename, commit, repo, cve, cwe = entry["meta"]
+        common = dict(function_id=repo, language=language, cve_id=cve, cwe_id=cwe,
+                      commit_id=commit, file_name=filename)
+        if before:
+            records.append(FunctionRecord(sample_id=len(records), label=1, source_before=before,
+                                          source_after=after or "", **common))
+        if after:
+            records.append(FunctionRecord(sample_id=len(records), label=0, source_before=after,
+                                          source_after="", **common))
+    return records
