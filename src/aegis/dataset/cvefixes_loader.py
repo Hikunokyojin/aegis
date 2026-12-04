@@ -10,6 +10,7 @@ functions from one project, on different sides of the split.
 import gzip
 import re
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from aegis.dataset.bigvul_loader import FunctionRecord
@@ -20,6 +21,15 @@ CVEFIXES_LANGUAGES = {"python": "Python", "javascript": "JavaScript", "go": "Go"
 # The only tables load_cvefixes reads; the release's other tables (commits,
 # repository, cve, cwe, ...) are skipped when building the database.
 NEEDED_TABLES = ("fixes", "file_change", "method_change", "cwe_classification")
+# Indexes on the columns load_cvefixes joins and filters on. Without them SQLite
+# builds large temporary indexes over the whole method_change table (every
+# language) at query time, which failed with "disk I/O error" on Kaggle.
+_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_method_change_file ON method_change(file_change_id)",
+    "CREATE INDEX IF NOT EXISTS idx_file_change_language ON file_change(programming_language)",
+    "CREATE INDEX IF NOT EXISTS idx_fixes_hash ON fixes(hash)",
+    "CREATE INDEX IF NOT EXISTS idx_cwe_classification_cve ON cwe_classification(cve_id)",
+)
 _TABLE_OF = re.compile(r'^\s*(?:CREATE TABLE|INSERT INTO)\s+(?:IF NOT EXISTS\s+)?["`\[]?(\w+)', re.IGNORECASE)
 
 
@@ -53,6 +63,9 @@ def build_database(dump_path: Path, db_path: Path, tables=NEEDED_TABLES,
                 batch, size = [], 0
         if batch:
             conn.executescript("".join(batch))
+        for index in _INDEXES:
+            conn.execute(index)
+        conn.commit()
 
 _QUERY = """
 SELECT m.file_change_id, m.signature, m.before_change, m.code,
@@ -77,7 +90,8 @@ def load_cvefixes(db_path: Path, language: str) -> list[FunctionRecord]:
     since they would appear once as vulnerable and once as safe."""
     if language not in CVEFIXES_LANGUAGES:
         raise ValueError(f"Unsupported language {language!r}; expected one of {sorted(CVEFIXES_LANGUAGES)}")
-    with sqlite3.connect(f"file:{db_path}?mode=ro", uri=True) as conn:
+    with closing(sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)) as conn:
+        conn.execute("PRAGMA temp_store=MEMORY")  # no temporary files on disk while sorting
         rows = conn.execute(_QUERY, (CVEFIXES_LANGUAGES[language],)).fetchall()
 
     # Pair each method's two versions: key = (file change, signature).

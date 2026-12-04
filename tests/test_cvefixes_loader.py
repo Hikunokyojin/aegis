@@ -63,6 +63,26 @@ def test_database_rebuilt_from_a_gzipped_dump_keeps_only_needed_tables(db, tmp_p
     assert load_cvefixes(rebuilt, "python") == load_cvefixes(db, "python")
 
 
+def test_rebuilt_database_indexes_the_joined_columns(db, tmp_path):
+    """Without indexes the load query builds huge temporary indexes over every
+    language's methods, which failed with a disk I/O error on Kaggle."""
+    dump = tmp_path / "CVEfixes.sql"
+    src = sqlite3.connect(db)
+    dump.write_text("\n".join(src.iterdump()) + "\n", encoding="utf-8")
+    src.close()
+
+    rebuilt = tmp_path / "rebuilt.db"
+    build_database(dump, rebuilt)
+    conn = sqlite3.connect(rebuilt)
+    indexed = {(r[0], r[1]) for r in conn.execute(
+        "SELECT tbl_name, name FROM sqlite_master WHERE type='index'")}
+    plan = " ".join(r[3] for r in conn.execute(
+        "EXPLAIN QUERY PLAN SELECT * FROM method_change WHERE file_change_id = 'f1'"))
+    conn.close()
+    assert {t for t, _ in indexed} == {"method_change", "file_change", "fixes", "cwe_classification"}
+    assert "idx_method_change_file" in plan
+
+
 def test_before_fix_is_vulnerable_and_after_is_safe(db):
     run = [r for r in load_cvefixes(db, "python") if "run" in r.source_before]
     vuln = [r for r in run if r.label == 1]
