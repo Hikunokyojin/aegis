@@ -1,9 +1,10 @@
 """CVEfixes loader, tested against a tiny database built with CVEfixes' table layout."""
+import gzip
 import sqlite3
 
 import pytest
 
-from aegis.dataset.cvefixes_loader import load_cvefixes
+from aegis.dataset.cvefixes_loader import build_database, load_cvefixes
 from aegis.dataset.leak_free_split import assert_no_leakage, group_aware_split
 
 VULN = "def run(host):\n    os.system('ping ' + host)\n"
@@ -43,6 +44,23 @@ def db(tmp_path):
     conn.commit()
     conn.close()
     return path
+
+
+def test_database_rebuilt_from_a_gzipped_dump_keeps_only_needed_tables(db, tmp_path):
+    src = sqlite3.connect(db)
+    src.execute("CREATE TABLE commits (hash TEXT, msg TEXT)")
+    src.execute("INSERT INTO commits VALUES ('c1', 'fix; with a semicolon\nand a newline')")
+    src.commit()
+    dump = tmp_path / "CVEfixes.sql.gz"
+    with gzip.open(dump, "wt", encoding="utf-8") as f:
+        f.write("\n".join(src.iterdump()) + "\n")
+    src.close()
+
+    rebuilt = tmp_path / "rebuilt.db"
+    build_database(dump, rebuilt, batch_bytes=1)  # tiny batches exercise the batching path
+    tables = {r[0] for r in sqlite3.connect(rebuilt).execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert tables == {"fixes", "file_change", "method_change", "cwe_classification"}
+    assert load_cvefixes(rebuilt, "python") == load_cvefixes(db, "python")
 
 
 def test_before_fix_is_vulnerable_and_after_is_safe(db):

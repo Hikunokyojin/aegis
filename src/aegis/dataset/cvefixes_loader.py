@@ -7,6 +7,8 @@ the same convention BigVul uses. Records group by repository, so the
 leak-free splitter never puts the two versions of a function, or two
 functions from one project, on different sides of the split.
 """
+import gzip
+import re
 import sqlite3
 from pathlib import Path
 
@@ -14,6 +16,43 @@ from aegis.dataset.bigvul_loader import FunctionRecord
 
 # file_change.programming_language values for the languages Aegis targets.
 CVEFIXES_LANGUAGES = {"python": "Python", "javascript": "JavaScript", "go": "Go", "php": "PHP"}
+
+# The only tables load_cvefixes reads; the release's other tables (commits,
+# repository, cve, cwe, ...) are skipped when building the database.
+NEEDED_TABLES = ("fixes", "file_change", "method_change", "cwe_classification")
+_TABLE_OF = re.compile(r'^\s*(?:CREATE TABLE|INSERT INTO)\s+(?:IF NOT EXISTS\s+)?["`\[]?(\w+)', re.IGNORECASE)
+
+
+def build_database(dump_path: Path, db_path: Path, tables=NEEDED_TABLES,
+                   batch_bytes: int = 64 << 20) -> None:
+    """Builds a SQLite database from the release's SQL dump (plain or .gz),
+    keeping only `tables`. The dump is far larger than memory, so it is read
+    line by line and executed in batches of whole statements."""
+    keep = {t.lower() for t in tables}
+    opener = gzip.open if str(dump_path).endswith(".gz") else open
+    with opener(dump_path, "rt", encoding="utf-8", errors="replace") as dump, \
+            sqlite3.connect(db_path) as conn:
+        conn.execute("PRAGMA journal_mode=OFF")
+        conn.execute("PRAGMA synchronous=OFF")
+        statement, batch, size = [], [], 0
+        for line in dump:
+            statement.append(line)
+            if not line.rstrip().endswith(";"):
+                continue
+            text = "".join(statement)
+            if not sqlite3.complete_statement(text):
+                continue  # the ";" was inside a string value
+            statement = []
+            match = _TABLE_OF.match(text)
+            if match is None or match.group(1).lower() not in keep:
+                continue  # other tables, transactions, pragmas, indexes
+            batch.append(text)
+            size += len(text)
+            if size >= batch_bytes:
+                conn.executescript("".join(batch))
+                batch, size = [], 0
+        if batch:
+            conn.executescript("".join(batch))
 
 _QUERY = """
 SELECT m.file_change_id, m.signature, m.before_change, m.code,
