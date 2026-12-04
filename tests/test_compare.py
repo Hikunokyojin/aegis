@@ -73,3 +73,10 @@ def test_gnn_scores_returns_a_probability_per_saved_graph(tmp_path: Path):
 
     assert sorted(scores) == [0, 1, 2]
     assert all(0.0 <= p <= 1.0 for p in scores.values())
+
+
+def test_baseline_tools_know_python():
+    from aegis.evaluation.baselines import CODEQL_SUITES, SEMGREP_CONFIGS, SEMGREP_EXTENSION
+
+    assert "python" in SEMGREP_CONFIGS and "python" in SEMGREP_EXTENSION
+    assert CODEQL_SUITES["python"].startswith("codeql/python-queries:")

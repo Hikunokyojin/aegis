@@ -102,3 +102,9 @@ def test_both_versions_of_a_function_stay_on_one_side_of_the_split(db):
     run_sides = {name for name, part in (("train", train), ("val", val), ("test", test))
                  for r in part if "def run" in r.source_before}
     assert len(run_sides) == 1
+
+
+def test_training_pipeline_loads_cvefixes_by_dataset_name(db):
+    from aegis.pipeline.build_training_graphs import load_dataset
+
+    assert load_dataset("cvefixes-python", db) == load_cvefixes(db, "python")

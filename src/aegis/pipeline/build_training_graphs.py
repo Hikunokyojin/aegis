@@ -29,21 +29,25 @@ from pathlib import Path
 import torch
 
 from aegis.dataset.bigvul_loader import FunctionRecord, load_bigvul_csv
+from aegis.dataset.cvefixes_loader import load_cvefixes
 from aegis.dataset.juliet_loader import load_juliet
 from aegis.embeddings.codebert_embedder import load_model
 from aegis.graphs.multi_method_splitter import split_combined_graphml
 from aegis.pipeline.prepare_graph_inputs import prepare_dataset
 
-DATASETS = ("bigvul", "juliet-java", "juliet-cpp")
+DATASETS = ("bigvul", "juliet-java", "juliet-cpp", "cvefixes-python")
 
 
 def load_dataset(dataset: str, path: Path) -> list[FunctionRecord]:
-    """`path` is the BigVul CSV for "bigvul", or an extracted Juliet archive
-    (any folder above its test case files) for "juliet-java"/"juliet-cpp"."""
+    """`path` is the BigVul CSV for "bigvul", an extracted Juliet archive
+    (any folder above its test case files) for "juliet-java"/"juliet-cpp",
+    or the CVEfixes SQLite database for "cvefixes-<language>"."""
     if dataset == "bigvul":
         return load_bigvul_csv(path)
     if dataset in ("juliet-java", "juliet-cpp"):
         return load_juliet(path, dataset.split("-")[1])
+    if dataset.startswith("cvefixes-") and dataset in DATASETS:
+        return load_cvefixes(path, dataset.split("-", 1)[1])
     raise ValueError(f"Unknown dataset {dataset!r}; expected one of {DATASETS}")
 
 

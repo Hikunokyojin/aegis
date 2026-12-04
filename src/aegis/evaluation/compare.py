@@ -122,7 +122,8 @@ def evaluate_run(data_dir: Path, run_dir: Path, output_dir: Path, split: str = "
     output_dir.mkdir(parents=True, exist_ok=True)
     entries = json.loads((data_dir / split / "manifest.json").read_text())
     labels = {e["sample_id"]: e["label"] for e in entries}
-    language = "java" if any(e["source_path"].endswith(".java") for e in entries) else "cpp"
+    suffix = {Path(e["source_path"]).suffix for e in entries}
+    language = "java" if ".java" in suffix else "python" if ".py" in suffix else "cpp"
 
     checkpoint = run_dir / "best.pt"
     threshold = 0.5

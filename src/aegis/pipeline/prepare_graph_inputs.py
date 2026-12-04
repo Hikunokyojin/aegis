@@ -54,7 +54,10 @@ def time_split(functions: list[FunctionRecord], train_frac: float = 0.7, val_fra
 # as "C", and Joern's C frontend emits a single UNKNOWN node for C++ it can't
 # parse. Joern's C++ frontend handles plain C too.
 # Java (Juliet) methods are written as .java, wrapped in a class.
-LANGUAGE_EXTENSIONS = {"C": ".cpp", "CPP": ".cpp", "C++": ".cpp", "JAVA": ".java"}
+# Python (CVEfixes) functions are written as .py, dedented to stand alone.
+LANGUAGE_EXTENSIONS = {"C": ".cpp", "CPP": ".cpp", "C++": ".cpp", "JAVA": ".java", "python": ".py"}
+# Which to_standalone wrapper each written extension needs.
+_STANDALONE_LANGUAGE = {".cpp": "cpp", ".java": "java", ".py": "python"}
 
 
 def language_extension(language: str) -> str:
@@ -72,7 +75,7 @@ def write_split_sources(split_name: str, functions: list[FunctionRecord], output
     for fn in functions:
         ext = language_extension(fn.language)
         file_path = split_dir / f"{fn.sample_id}{ext}"
-        source = to_standalone(fn.source_before, "java" if ext == ".java" else "cpp")
+        source = to_standalone(fn.source_before, _STANDALONE_LANGUAGE[ext])
         file_path.write_text(source, encoding="utf-8")
         manifest.append({
             "sample_id": fn.sample_id,

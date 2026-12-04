@@ -154,3 +154,14 @@ def test_java_functions_are_written_as_java_wrapped_in_a_class(tmp_path: Path):
     assert manifest[0]["source_path"] == "train/0.java"
     written = (tmp_path / "train" / "0.java").read_text()
     assert written.startswith("class ") and "public void bad() { int x = 1; }" in written
+
+
+def test_python_functions_are_written_as_standalone_py_files(tmp_path: Path):
+    method = dataclasses.replace(_make_function(0, "alpha", 1, "python"),
+                                 source_before="    def run(self, host):\n        os.system('ping ' + host)\n")
+
+    manifest = write_split_sources("train", [method], tmp_path)
+
+    written = tmp_path / "train" / "0.py"
+    assert manifest[0]["source_path"] == "train/0.py"
+    assert written.read_text(encoding="utf-8").rstrip() == "def run(self, host):\n    os.system('ping ' + host)"
