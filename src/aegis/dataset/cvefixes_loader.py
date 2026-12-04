@@ -67,6 +67,38 @@ def build_database(dump_path: Path, db_path: Path, tables=NEEDED_TABLES,
             conn.execute(index)
         conn.commit()
 
+
+def export_languages(db_path: Path, out_path: Path, languages=tuple(CVEFIXES_LANGUAGES)) -> None:
+    """Writes a smaller copy of the database holding only the rows load_cvefixes
+    needs for `languages`, so it can be cached (for example as a Kaggle dataset)
+    instead of re-downloading and rebuilding the full release every run."""
+    unknown = set(languages) - set(CVEFIXES_LANGUAGES)
+    if unknown:
+        raise ValueError(f"Unsupported languages {sorted(unknown)}; expected some of {sorted(CVEFIXES_LANGUAGES)}")
+    names = [CVEFIXES_LANGUAGES[lang] for lang in languages]
+    Path(out_path).unlink(missing_ok=True)
+    with closing(sqlite3.connect(out_path)) as conn:
+        conn.execute("PRAGMA journal_mode=OFF")
+        conn.execute("PRAGMA temp_store=MEMORY")
+        conn.execute("ATTACH DATABASE ? AS src", (f"file:{db_path}?mode=ro",))
+        for table in NEEDED_TABLES:  # same column layout as the source
+            (create,) = conn.execute("SELECT sql FROM src.sqlite_master WHERE type='table' AND name=?",
+                                     (table,)).fetchone()
+            conn.execute(create)
+        marks = ",".join("?" * len(names))
+        conn.execute(f"INSERT INTO file_change SELECT * FROM src.file_change "
+                     f"WHERE programming_language IN ({marks})", names)
+        conn.execute("INSERT INTO method_change SELECT * FROM src.method_change "
+                     "WHERE file_change_id IN (SELECT file_change_id FROM file_change)")
+        conn.execute("INSERT INTO fixes SELECT * FROM src.fixes WHERE hash IN (SELECT hash FROM file_change)")
+        conn.execute("INSERT INTO cwe_classification SELECT * FROM src.cwe_classification "
+                     "WHERE cve_id IN (SELECT cve_id FROM fixes)")
+        conn.commit()
+        conn.execute("DETACH DATABASE src")
+        for index in _INDEXES:
+            conn.execute(index)
+        conn.commit()
+
 _QUERY = """
 SELECT m.file_change_id, m.signature, m.before_change, m.code,
        f.filename, f.hash, fx.repo_url, fx.cve_id,

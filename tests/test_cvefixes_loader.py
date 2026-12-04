@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from aegis.dataset.cvefixes_loader import build_database, load_cvefixes
+from aegis.dataset.cvefixes_loader import build_database, export_languages, load_cvefixes
 from aegis.dataset.leak_free_split import assert_no_leakage, group_aware_split
 
 VULN = "def run(host):\n    os.system('ping ' + host)\n"
@@ -128,3 +128,21 @@ def test_training_pipeline_loads_cvefixes_by_dataset_name(db):
     from aegis.pipeline.build_training_graphs import load_dataset
 
     assert load_dataset("cvefixes-python", db) == load_cvefixes(db, "python")
+
+
+def test_exported_copy_keeps_only_the_chosen_languages(db, tmp_path):
+    small = tmp_path / "small.db"
+    export_languages(db, small, ["python"])
+
+    assert load_cvefixes(small, "python") == load_cvefixes(db, "python")
+    conn = sqlite3.connect(small)
+    languages = {r[0] for r in conn.execute("SELECT programming_language FROM file_change")}
+    repos = {r[0] for r in conn.execute("SELECT repo_url FROM fixes")}
+    conn.close()
+    assert languages == {"Python"}
+    assert "https://github.com/c/cproj" not in repos  # the C fix is left out
+
+
+def test_export_rejects_an_unknown_language(db, tmp_path):
+    with pytest.raises(ValueError):
+        export_languages(db, tmp_path / "small.db", ["cobol"])
